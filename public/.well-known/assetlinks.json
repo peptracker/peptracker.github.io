@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "io.github.leozinhotricolor10dot.peptracker",
+        "sha256_cert_fingerprints": ["AA:9E:82:D0:FD:03:B9:79:0E:07:D5:82:D6:79:2C:55:71:16:40:EE:DE:5F:24:9A:AF:0E:4F:6B:CE:C9:54:86"]
+      }
+    }]
