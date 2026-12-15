@@ -12,6 +12,8 @@ import type { Aplicacao, Frasco, UnidadeDose } from '../dominio/tipos.ts'
 import { escolherFrasco } from '../dominio/estoque.ts'
 import { nomeComMg, nomeSubstancia } from '../dominio/nomes.ts'
 import { Chips, Dialogo, Nota, Sheet } from '../ui/base.tsx'
+import { MapaCorpo } from '../ui/mapa-corpo.tsx'
+import { lerLocal } from '../dominio/locais.ts'
 import { IcoAlerta } from '../ui/icones.tsx'
 import { SeringaDesenho } from '../ui/desenhos.tsx'
 import { useToast } from '../ui/toast.tsx'
@@ -115,6 +117,13 @@ function Registrar({
     () =>
       base.aplicacoes
         .filter((a) => a.substanciaId === subId && a.status === 'feita' && a.id !== edicao?.id)
+        .sort((a, b) => b.dataHora.localeCompare(a.dataHora))[0],
+    [base.aplicacoes, subId, edicao?.id],
+  )
+  const ultimoLocal = useMemo(
+    () =>
+      base.aplicacoes
+        .filter((a) => a.substanciaId === subId && a.status === 'feita' && !!a.local && a.id !== edicao?.id)
         .sort((a, b) => b.dataHora.localeCompare(a.dataHora))[0],
     [base.aplicacoes, subId, edicao?.id],
   )
@@ -261,12 +270,20 @@ function Registrar({
         {du && <Seringa d={du} troca={troca} atalho={atalhoDiluicao} />}
         <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
           <legend className="mb-2 text-sm font-medium text-fraco">{t('Local da aplicação')} <span className="font-medium">{t('(opcional)')}</span></legend>
+          <MapaCorpo valor={local} ultimo={ultimoLocal?.local} aoMudar={(v) => setLocal(local === v ? undefined : v)} />
           <Chips rotulo={t('Local da aplicação')} opcoes={LOCAIS.map((l) => ({ v: l, t: tSe(l) }))} valor={local} aoMudar={(v) => setLocal(local === v ? undefined : v)} />
-          {ultimo?.local && (
-            <span className="text-sm text-fraco">
-              {t('Último registrado:')} {tSe(ultimo.local).toLowerCase()}, {diaRelativo(diaDe(new Date(ultimo.dataHora)), hojeStr()).toLowerCase()} {horaDe(new Date(ultimo.dataHora))}.
-            </span>
-          )}
+          {ultimoLocal?.local && (() => {
+            const d = new Date(ultimoLocal.dataHora)
+            const quando = t('{data} às {hora}', { data: diaRelativo(diaDe(d), hojeStr()).toLowerCase(), hora: horaDe(d) })
+            const regiao = lerLocal(ultimoLocal.local).regiao
+            const noMapa = !!regiao && regiao !== 'gluteo'
+            return (
+              <span className="flex items-center gap-2 text-sm text-fraco">
+                {noMapa && <span aria-hidden="true" className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border-2 border-aviso/75 bg-aviso-fundo" />}
+                <span>{t('Última vez: {local} ({quando})', { local: tSe(ultimoLocal.local), quando })}</span>
+              </span>
+            )
+          })()}
         </fieldset>
         <label className="rotulo">
           {t('Frasco usado')}

@@ -170,6 +170,15 @@
 
 @utility card {
   @apply rounded-2xl border border-linha bg-sup;
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--color-texto) 5%, transparent),
+    0 4px 12px -4px color-mix(in srgb, var(--color-texto) 4%, transparent);
+}
+
+@utility card-destaque {
+  box-shadow:
+    0 2px 6px color-mix(in srgb, var(--color-texto) 6%, transparent),
+    0 10px 24px -10px color-mix(in srgb, var(--color-acento) 14%, transparent);
 }
 
 @utility campo {
@@ -505,18 +514,79 @@
   }
 }
 
-/* Gráfico: a linha se desenha ao abrir, os pontos aparecem logo depois. */
+/* Gráfico: a linha se desenha ao abrir, a área aparece suave e os pontos entram logo depois. */
 .grafico-linha {
   stroke-dasharray: 1;
   animation: pt-linha 700ms var(--curva-saida) 80ms backwards;
+}
+.grafico-area {
+  animation: pt-aparecer 480ms var(--curva-saida) 240ms backwards;
 }
 .grafico-ponto {
   animation: pt-aparecer var(--dur-media) var(--curva-saida) 520ms backwards;
 }
 
-/* Seringa desenhada: a tampa do êmbolo desliza até a nova marca quando a conta muda. */
-.seringa-embolo {
-  transition: transform var(--dur-media) var(--curva-saida);
+/* Seringa desenhada: líquido, êmbolo e traço azul deslizam em sincronia via GPU. */
+.seringa-embolo,
+.seringa-liquido,
+.seringa-marca {
+  transition: transform 280ms var(--curva-saida);
+}
+
+/* Mapa corporal: transições de zona e pulso único na seleção. */
+.mapa-zona {
+  transition:
+    fill var(--dur-curta) var(--curva-saida),
+    stroke var(--dur-curta) var(--curva-saida),
+    stroke-width var(--dur-curta) var(--curva-saida);
+}
+@keyframes pt-pulso-zona {
+  from {
+    opacity: 0.55;
+    transform: scale(0.75);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+.mapa-pulso {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pt-pulso-zona 460ms var(--curva-saida) forwards;
+}
+
+/* Indicador vivo (contagem regressiva) e barra de escala pessoal. */
+@keyframes pt-sinal-vivo {
+  0% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+.sinal-vivo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pt-sinal-vivo 2200ms var(--curva-saida) infinite;
+}
+.escala-barra {
+  transition: transform 260ms var(--curva-saida);
+}
+
+@media (hover: hover) {
+  .card.tocavel {
+    transition:
+      transform var(--dur-toque) var(--curva-saida),
+      opacity var(--dur-toque) var(--curva-saida),
+      border-color var(--dur-curta) var(--curva-saida);
+  }
+  .card.tocavel:hover {
+    border-color: color-mix(in srgb, var(--color-acento) 30%, var(--color-linha));
+  }
 }
 
 /* Esqueleto de carregamento: blocos parados que só aparecem se demorar (sem brilho em loop). */
@@ -664,6 +734,10 @@ body:has([data-camada]) .vt-avisos {
   html,
   body {
     background: #fff !important;
+  }
+  .card,
+  .card-destaque {
+    box-shadow: none !important;
   }
   #root > :not(main),
   body > :not(#root) {

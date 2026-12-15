@@ -1,6 +1,7 @@
 // Desenhos do próprio app, em código (SVG), num tom só: a seringa de insulina com a marca da conta e a
 // régua graduada das barras de saldo do frasco. Não sugerem nada: só mostram o número que veio da
 // conta feita com o que a pessoa digitou (dominio/desenho.ts).
+import { useId } from 'react'
 import { CAPACIDADE_SERINGA, marcasDaRegua, marcasDaSeringa, posicaoNaSeringa } from '../dominio/desenho.ts'
 import { IcoAlerta } from './icones.tsx'
 import { t } from '../i18n.ts'
@@ -18,17 +19,32 @@ const MARCAS = marcasDaSeringa()
  * para na marca e um traço azul mostra o número. Sem número válido, não desenha nada.
  */
 export function SeringaDesenho({ unidades, ml }: { unidades?: number | null; ml?: number | null }) {
+  const clipId = useId()
   const p = posicaoNaSeringa({ unidades, ml })
   if (!p) return null
   const x = X0 + L * p.fracao
+  const escalaLiquido = Math.max(0, (x - X0 + 4) / (L + 4))
   return (
     <figure data-seringa-desenho="" data-fracao={p.fracao.toFixed(4)} className="m-0 flex flex-col gap-2">
       <svg viewBox="0 0 320 76" className="h-auto w-full" role="img" aria-label={p.rotulo}>
+        <defs>
+          <clipPath id={clipId}>
+            <rect x={X0} y={TOPO} width={314 - X0} height={BASE - TOPO} />
+          </clipPath>
+        </defs>
         {/* agulha e canhão */}
         <line x1="4" y1="30" x2="34" y2="30" className="stroke-fraco" strokeWidth="1.5" strokeLinecap="round" />
         <path d="M34 25h10l4 3v4l-4 3H34z" className="fill-sup2 stroke-borda" strokeWidth="1.5" strokeLinejoin="round" />
-        {/* líquido (da ponta até a marca), num cinza do texto bem claro */}
-        <rect x={X0 - 4} y={TOPO + 2} width={Math.max(0, x - X0 + 4)} height={BASE - TOPO - 4} className="fill-texto seringa-liquido" opacity="0.1" />
+        {/* líquido (da ponta até a marca), escalado pela origem na ponta interna */}
+        <rect
+          x={X0 - 4}
+          y={TOPO + 2}
+          width={L + 4}
+          height={BASE - TOPO - 4}
+          className="fill-acento seringa-liquido"
+          opacity="0.14"
+          style={{ transform: `scaleX(${escalaLiquido})`, transformOrigin: `${X0 - 4}px 0px` }}
+        />
         {/* corpo de vidro */}
         <rect x={X0 - 4} y={TOPO} width={L + 8} height={BASE - TOPO} rx="4" className="fill-none stroke-borda" strokeWidth="1.5" />
         {/* aba de apoio dos dedos */}
@@ -43,14 +59,25 @@ export function SeringaDesenho({ unidades, ml }: { unidades?: number | null; ml?
             {m.u}
           </text>
         ))}
-        {/* êmbolo: tampa de borracha na marca, haste até o apoio do polegar */}
-        <g className="seringa-embolo" style={{ transform: `translateX(${x - X0}px)` }}>
-          <rect x={X0} y={TOPO + 2} width="6" height={BASE - TOPO - 4} rx="1.5" className="fill-suave" />
-          <line x1={X0 + 6} y1="30" x2={312 - (x - X0)} y2="30" className="stroke-borda" strokeWidth="3" />
+        {/* êmbolo: tampa de borracha e haste fixas em coordenadas locais, recortadas até o apoio */}
+        <g clipPath={`url(#${clipId})`}>
+          <g className="seringa-embolo" style={{ transform: `translateX(${x - X0}px)` }}>
+            <rect x={X0} y={TOPO + 2} width="6" height={BASE - TOPO - 4} rx="1.5" className="fill-suave" />
+            <line x1={X0 + 6} y1="30" x2={314} y2="30" className="stroke-borda" strokeWidth="3" />
+          </g>
         </g>
         <line x1="314" y1={TOPO - 4} x2="314" y2={BASE + 4} className="stroke-borda" strokeWidth="3" strokeLinecap="round" />
         {/* a marca da conta: o único traço no azul do acento */}
-        <line x1={x} y1={TOPO - 8} x2={x} y2={BASE + 2} className="stroke-acento" strokeWidth="2" strokeLinecap="round" />
+        <line
+          x1={X0}
+          y1={TOPO - 8}
+          x2={X0}
+          y2={BASE + 2}
+          className="stroke-acento seringa-marca"
+          strokeWidth="2"
+          strokeLinecap="round"
+          style={{ transform: `translateX(${x - X0}px)` }}
+        />
       </svg>
       {p.acima && (
         <figcaption className="flex items-start gap-2 text-sm font-medium text-aviso-texto">

@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from
 import { Link, useNavigate } from 'react-router'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { repo, useBase, useConfig, type Base } from '../dados/index.ts'
+import { mensagemDeErro } from '../dados/repo.ts'
 import { impressaoDados, tamanhoEstimado } from '../dados/backup.ts'
 import { adiarLembrete, LIMITE_COMPARTILHAR_BYTES, lembreteBackup, type LembreteBackup } from '../dominio/backup-lembrete.ts'
 import { AvisoRisco, useEnviarBackup } from './backup-envio.tsx'
@@ -16,15 +17,21 @@ import { textoDoItem, textoDoRegistro } from './dose-texto.ts'
 import { nomeProtocolo, nomeSubstancia } from '../dominio/nomes.ts'
 import {
   alertasPainel,
+  contagemProximaDose,
   dosesDoDia,
+  escalasParaCheckin,
   indexarPorDia,
+  protocoloParaRelatorio,
   proximasDoses,
   resumirDia,
   resumoEstoquePainel,
   resumoPeso,
   resumoSemana,
   type Alerta,
+  type ContagemProximaDose,
   type DoseDoDia,
+  type EscalaCheckin,
+  type ProtocoloParaRelatorio,
   type ResumoDia,
   type ResumoSemana,
 } from '../dominio/painel.ts'
@@ -32,7 +39,7 @@ import { bordaCor, PontoCor } from '../ui/cor.tsx'
 import type { Aplicacao, Frasco, Protocolo } from '../dominio/tipos.ts'
 import { Carregando, Sheet, Tela, Vazio } from '../ui/base.tsx'
 import { IcoAlerta, IcoCalendario, IcoCheck, IcoEngrenagem, IcoEstoque, IcoMais, IcoPeso, IcoProtocolos, IcoSeta, IcoSino, IcoX } from '../ui/icones.tsx'
-import { DesenhoBancada } from '../ui/desenhos.tsx'
+import { DesenhoBancada, Regua } from '../ui/desenhos.tsx'
 import { FrascoVencido, useDoseUI } from './dose.tsx'
 import { PrePermissao, AvisosBloqueados, ConviteInstalar } from './inicio.tsx'
 import { mostrarConviteInstalar } from '../dominio/primeiro-acesso.ts'
@@ -40,7 +47,7 @@ import { useInstalacao } from '../sistema/instalar.ts'
 import { useToast } from '../ui/toast.tsx'
 import { CheckAnimado, NumeroAnimado, TudoFeito } from '../ui/celebracao.tsx'
 import { useListaComSaida } from '../ui/base.tsx'
-import { useMudou, useRecente } from '../ui/movimento.ts'
+import { useMudou, useRecente, vibrar } from '../ui/movimento.ts'
 import { t } from '../i18n.ts'
 
 function useAgora(intervalo = 30000) {
@@ -96,11 +103,16 @@ export function Hoje() {
   const painel = useMemo(() => {
     if (!base) return undefined
     const porDia = indexarPorDia(base.aplicacoes)
+    const proximas = proximasDoses(base.protocolos, base.itens, agora)
+    const primeiraFutura = proximas[0]?.doses[0]
     return {
       porDia,
       hojeDoses: dosesDoDia(base.protocolos, base.itens, porDia, hoje, agora),
       semana: resumoSemana(base.protocolos, base.itens, base.aplicacoes, agora, porDia),
-      proximas: proximasDoses(base.protocolos, base.itens, agora),
+      proximas,
+      contagem: primeiraFutura ? contagemProximaDose(primeiraFutura, base.protocolos, base.aplicacoes, agora) : null,
+      escalas: escalasParaCheckin(base.protocolos, base.notas, hoje),
+      relatorio: protocoloParaRelatorio(base.protocolos, base.aplicacoes, hoje),
       alertas: alertasPainel(base, agora, porDia),
       peso: resumoPeso(base.medicoes),
       estoque: resumoEstoquePainel(base, hoje),
@@ -181,45 +193,56 @@ export function Hoje() {
         <ProximaDose key={proxHoje.s.chave + proxHoje.s.itemId} trocou={trocouProxima} atrasada={proxHoje.st === 'atrasada'} horario={proxHoje.s.horario} nome={nomeSubstancia(proxHoje.s.substanciaId, base.subs)} dose={doseTexto(base, proxHoje.s)} prot={base.protocolos.find((p) => p.id === proxHoje.s.protocoloId)} registrar={() => clicarDose(proxHoje.s, proxHoje.st)} />
       ) : tudoFeito ? (
         <TudoFeito total={slots.length} animar={acabouAgora}>
-          {futura && <span className="mt-1 text-sm font-medium text-suave">Próxima: {diaRelativo(futura.dia, hoje).toLowerCase()} às {futura.horario} · {nomeSubstancia(futura.substanciaId, base.subs)}</span>}
+          {futura && <span className="mt-1 text-sm font-medium text-suave">{t('Próxima: {quando}', { quando: t('{data} às {hora}', { data: diaRelativo(futura.dia, hoje).toLowerCase(), hora: futura.horario }) })} · {nomeSubstancia(futura.substanciaId, base.subs)}</span>}
         </TudoFeito>
+      ) : slots.length === 0 && painel.contagem ? (
+        <ContagemProxima contagem={painel.contagem} hoje={hoje} base={base} />
       ) : futura ? (
         <div className="card anima-entrada flex flex-col gap-1 p-5">
           <span className="text-xs font-medium text-fraco">{t('Próxima dose')}</span>
           <span className="text-xl font-semibold">{nomeSubstancia(futura.substanciaId, base.subs)}</span>
-          <span className="text-sm text-suave">{diaRelativo(futura.dia, hoje)} às {futura.horario} · {doseTexto(base, futura)}</span>
+          <span className="text-sm text-suave">{t('{data} às {hora}', { data: diaRelativo(futura.dia, hoje), hora: futura.horario })} · {doseTexto(base, futura)}</span>
         </div>
       ) : null}
 
-      <section aria-labelledby="t-doses-hoje" className="flex flex-col gap-3">
-        <div className="flex items-baseline justify-between">
-          <h2 id="t-doses-hoje" className="text-xl font-semibold">{t('Doses de hoje')}</h2>
-          {slots.length > 0 && <span className="text-sm font-medium text-fraco"><NumeroAnimado valor={feitas} /> de {slots.length}</span>}
-        </div>
-        {slots.length === 0 && <p className="m-0 card p-4 text-sm text-suave">{t('Nenhuma dose prevista para hoje.')}</p>}
-        {slots.map(({ s, st }, k) => {
-          const ap = base.aplicacoes.find((a) => a.itemId === s.itemId && a.previsto === s.chave)
-          return (
-            <LinhaDose
-              key={s.chave + s.itemId}
-              k={k}
-              s={s}
-              st={st}
-              ap={ap}
-              prot={base.protocolos.find((p) => p.id === s.protocoloId)}
-              nome={nomeSubstancia(s.substanciaId, base.subs)}
-              dose={st === 'feita' && ap ? textoDoRegistro(base, ap) : doseTexto(base, s)}
-              semFrasco={(st === 'pendente' || st === 'atrasada') && semFrascoIds.has(s.itemId)}
-              clicar={() => clicarDose(s, st)}
-            />
-          )
-        })}
-        {avulsas.map(({ item: a, saindo }) => (
-          <LinhaAvulsa key={a.id} a={a} saindo={saindo} dose={textoDoRegistro(base, a)} nome={nomeSubstancia(a.substanciaId, base.subs)} prot={base.protocolos.find((p) => p.id === a.protocoloId)} abrir={() => abrir({ tipo: 'opcoes', aplicacaoId: a.id })} />
-        ))}
-      </section>
+      {(slots.length > 0 || avulsas.length > 0 || !painel.contagem) && (
+        <section aria-labelledby="t-doses-hoje" className="flex flex-col gap-3">
+          <div className="flex items-baseline justify-between">
+            <h2 id="t-doses-hoje" className="text-xl font-semibold">{t('Doses de hoje')}</h2>
+            {slots.length > 0 && <span className="text-sm font-medium text-fraco"><NumeroAnimado valor={feitas} /> de {slots.length}</span>}
+          </div>
+          {slots.length === 0 && <p className="m-0 card p-4 text-sm text-suave">{t('Nenhuma dose prevista para hoje.')}</p>}
+          {slots.map(({ s, st }, k) => {
+            const ap = base.aplicacoes.find((a) => a.itemId === s.itemId && a.previsto === s.chave)
+            return (
+              <LinhaDose
+                key={s.chave + s.itemId}
+                k={k}
+                s={s}
+                st={st}
+                ap={ap}
+                prot={base.protocolos.find((p) => p.id === s.protocoloId)}
+                nome={nomeSubstancia(s.substanciaId, base.subs)}
+                dose={st === 'feita' && ap ? textoDoRegistro(base, ap) : doseTexto(base, s)}
+                semFrasco={(st === 'pendente' || st === 'atrasada') && semFrascoIds.has(s.itemId)}
+                clicar={() => clicarDose(s, st)}
+              />
+            )
+          })}
+          {avulsas.map(({ item: a, saindo }) => (
+            <LinhaAvulsa key={a.id} a={a} saindo={saindo} dose={textoDoRegistro(base, a)} nome={nomeSubstancia(a.substanciaId, base.subs)} prot={base.protocolos.find((p) => p.id === a.protocoloId)} abrir={() => abrir({ tipo: 'opcoes', aplicacaoId: a.id })} />
+          ))}
+        </section>
+      )}
 
       {convite.carregado && fluxoAntigo.carregado && mostrarConviteInstalar({ registros: base.aplicacoes.filter((a) => a.status === 'feita').length, instalado: inst.instalado, convite: convite.valor, fluxoAntigo: !!fluxoAntigo.valor }) && <ConviteInstalar />}
+
+      <CheckinEscalas
+        itens={painel.escalas}
+        base={base}
+        hoje={hoje}
+        aoErrar={(e) => toast({ tipo: 'info', titulo: t('Não deu para salvar'), texto: mensagemDeErro(e) })}
+      />
 
       <SuaSemana semana={painel.semana} hoje={hoje} base={base} abrirDia={setDiaAberto} />
 
@@ -236,6 +259,8 @@ export function Hoje() {
       <ProximasDoses grupos={painel.proximas} base={base} hoje={hoje} />
 
       <Atalhos peso={painel.peso} estoque={painel.estoque} base={base} />
+
+      {painel.relatorio && <CartaoRelatorio relatorio={painel.relatorio} base={base} />}
 
       {resumoAberto && (
         <FolhaDia
@@ -275,7 +300,7 @@ export function Hoje() {
  */
 function ProximaDose({ trocou, atrasada, horario, nome, dose, prot, registrar }: { trocou: boolean; atrasada: boolean; horario: string; nome: string; dose: string; prot?: Protocolo; registrar: () => void }) {
   return (
-    <div data-proxima-dose="" style={bordaCor(prot)} className={`card flex flex-col gap-4 border-l-4 p-5 ${trocou ? 'anima-troca' : ''}`}>
+    <div data-proxima-dose="" style={bordaCor(prot)} className={`card card-destaque flex flex-col gap-4 border-l-4 p-5 ${trocou ? 'anima-troca' : ''}`}>
       <div className="flex items-center justify-between gap-3">
         <span className={`flex items-center gap-2 text-xs font-medium ${atrasada ? 'text-aviso' : 'text-fraco'}`}>
           {atrasada && <IcoAlerta tam={16} />}
@@ -289,6 +314,178 @@ function ProximaDose({ trocou, atrasada, horario, nome, dose, prot, registrar }:
       </div>
       <button type="button" className="btn-primario" onClick={registrar}>{t('Registrar dose')}</button>
     </div>
+  )
+}
+
+/** Cartão protagonista quando não há dose prevista hoje, mostrando a contagem até a próxima dose. */
+function ContagemProxima({ contagem, hoje, base }: { contagem: ContagemProximaDose; hoje: string; base: Base }) {
+  const { slot, dias, porcentagem } = contagem
+  const prot = base.protocolos.find((p) => p.id === slot.protocoloId)
+  const titulo = dias === 1 ? t('Próxima dose amanhã') : t('Próxima dose em {n} dias', { n: dias })
+  const dataTxt = `${difDias(hoje, slot.dia) === 1 ? t('Amanhã') : dataLonga(slot.dia).split(',')[0]} · ${dataCurta(slot.dia)}`
+  const dose = doseTexto(base, slot)
+  const pctBarra = Math.max(4, Math.min(100, porcentagem))
+  return (
+    <div data-contagem-proxima="" style={bordaCor(prot)} className="card card-destaque anima-entrada flex flex-col gap-3 border-l-4 p-5">
+      <div className="flex items-center justify-between gap-3">
+        <span className="flex items-center gap-2 text-sm font-medium text-fraco">
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" className="shrink-0 text-acento">
+            <circle cx="7" cy="7" r="3" className="sinal-vivo" fill="currentColor" />
+            <circle cx="7" cy="7" r="3" fill="currentColor" />
+          </svg>
+          {dataTxt}
+        </span>
+        <span className="text-figura leading-none font-mono font-medium">{slot.horario}</span>
+      </div>
+      <div className="flex flex-col gap-1">
+        <span className="text-2xl leading-tight font-semibold break-words">{titulo}</span>
+        <span className="text-base font-medium text-suave break-words">
+          {nomeSubstancia(slot.substanciaId, base.subs)}
+          {dose ? ` · ${dose}` : ''}
+        </span>
+      </div>
+      <div className="mt-1 flex flex-col gap-1">
+        <div
+          role="progressbar"
+          aria-label={t('Intervalo até a próxima dose')}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={porcentagem}
+          className="h-2 w-full overflow-hidden rounded-full bg-sup2"
+        >
+          <div
+            className="barra-anima h-full w-full rounded-full bg-acento"
+            style={{ transform: `translateX(${-(100 - pctBarra)}%)` }}
+          />
+        </div>
+        <Regua />
+      </div>
+    </div>
+  )
+}
+
+/** Check-in rápido em 1 toque para as escalas pessoais (0–10) de protocolos ativos. */
+function CheckinEscalas({ itens, base, hoje, aoErrar }: { itens: EscalaCheckin[]; base: Base; hoje: string; aoErrar: (e: unknown) => void }) {
+  const [abertas, setAbertas] = useState<Record<string, boolean>>({})
+  if (!itens.length) return null
+  const protocolosIds = new Set(itens.map((x) => x.protocolo.id))
+  const variosProtocolos = protocolosIds.size > 1
+  const unicoProtocolo = protocolosIds.size === 1 ? itens[0].protocolo.id : null
+  const salvar = (protocoloId: string, escalaId: string, valor: number) => {
+    void repo.salvarNota({ protocoloId, escalaId, data: hoje, valor }).catch(aoErrar)
+  }
+  return (
+    <section aria-labelledby="t-escalas-hoje" data-checkin-escalas="" className="anima-entrada flex flex-col gap-2" style={{ '--i': 2 } as CSSProperties}>
+      <div className="flex items-center justify-between gap-2">
+        <h2 id="t-escalas-hoje" className="text-xl font-semibold">{t('Como está hoje?')}</h2>
+        {unicoProtocolo && <Link to={`/protocolos/${unicoProtocolo}/acompanhar`} className="link px-1">{t('Acompanhar')}</Link>}
+      </div>
+      <div className="card flex flex-col">
+        {itens.map(({ protocolo, escala, notaHoje }) => {
+          const aberta = abertas[escala.id] ?? notaHoje === undefined
+          const nomeEscala = (
+            <span className="flex min-w-0 items-center gap-2">
+              <PontoCor protocolo={protocolo} tam={8} />
+              <span className="text-base font-medium break-words">
+                {escala.nome}
+                {variosProtocolos && <span className="text-sm font-normal text-fraco"> · {nomeProtocolo(protocolo, base.itens, base.subs)}</span>}
+              </span>
+            </span>
+          )
+          return (
+            <div key={escala.id} className="border-t border-sup2 first:border-t-0">
+              {!aberta && notaHoje !== undefined ? (
+                <button
+                  type="button"
+                  aria-expanded="false"
+                  aria-label={t('Editar nota de {nome}', { nome: escala.nome })}
+                  onClick={() => setAbertas((a) => ({ ...a, [escala.id]: true }))}
+                  className="tocavel flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left"
+                >
+                  {nomeEscala}
+                  <span className="flex shrink-0 items-center gap-2.5">
+                    <span
+                      role="progressbar"
+                      aria-label={escala.nome}
+                      aria-valuemin={0}
+                      aria-valuemax={10}
+                      aria-valuenow={notaHoje}
+                      className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-sup2"
+                    >
+                      <span
+                        className="barra-anima block h-full w-full rounded-full bg-acento"
+                        style={{ transform: `translateX(${-(100 - notaHoje * 10)}%)` }}
+                      />
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1 font-mono text-sm font-semibold text-ok">
+                      <IcoCheck tam={14} />{notaHoje}/10
+                    </span>
+                  </span>
+                </button>
+              ) : (
+                <div className="flex flex-col gap-2.5 px-3.5 py-3.5">
+                  {notaHoje !== undefined ? (
+                    <button
+                      type="button"
+                      aria-expanded="true"
+                      onClick={() => setAbertas((a) => ({ ...a, [escala.id]: false }))}
+                      className="tocavel flex min-h-11 w-full items-center justify-between gap-2 text-left"
+                    >
+                      {nomeEscala}
+                      <span className="inline-flex shrink-0 items-center gap-1 font-mono text-sm font-semibold text-ok">
+                        <IcoCheck tam={14} />{notaHoje}/10
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="flex min-h-11 items-center justify-between gap-2">
+                      {nomeEscala}
+                      <span className="shrink-0 font-mono text-sm font-medium text-fraco">{t('Toque para registrar')}</span>
+                    </div>
+                  )}
+                  <div
+                    role="progressbar"
+                    aria-label={escala.nome}
+                    aria-valuemin={0}
+                    aria-valuemax={10}
+                    aria-valuenow={notaHoje ?? 0}
+                    className="h-2 w-full overflow-hidden rounded-full bg-sup2"
+                  >
+                    <div
+                      className="escala-barra h-full w-full rounded-full bg-acento"
+                      style={{ transform: `translateX(${-(100 - (notaHoje ?? 0) * 10)}%)` }}
+                    />
+                  </div>
+                  <div role="group" aria-label={t('Nota de hoje para {nome}', { nome: escala.nome })} className="grid grid-cols-6 gap-1.5">
+                    {Array.from({ length: 11 }, (_, n) => {
+                      const ativo = notaHoje === n
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          aria-pressed={ativo}
+                          className={`tocavel h-11 min-w-[44px] rounded-lg text-base font-medium ${ativo ? 'border border-acento bg-acento text-sobre-acento font-semibold anima-troca' : 'border border-linha bg-fundo text-texto'}`}
+                          onClick={() => {
+                            vibrar(10)
+                            setAbertas((a) => ({ ...a, [escala.id]: true }))
+                            salvar(protocolo.id, escala.id, n)
+                          }}
+                        >
+                          {n}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="flex justify-between text-xs text-fraco">
+                    <span>0 = {escala.dezMelhor ? t('pior') : t('melhor')}</span>
+                    <span>10 = {escala.dezMelhor ? t('melhor') : t('pior')}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </section>
   )
 }
 
@@ -624,7 +821,7 @@ function Atalhos({ peso, estoque, base }: { peso: ReturnType<typeof resumoPeso>;
               <span className="text-sm text-fraco">{peso ? variacao : t('Nenhum peso registrado')}</span>
             </span>
           </Link>
-          <Link to="/peso/medicao/nova" className="btn-secundario-curto shrink-0">
+          <Link to="/peso/medicao/nova" aria-label={t('Registrar peso')} className="btn-secundario-curto shrink-0">
             <IcoMais tam={16} /> {t('Registrar')}
           </Link>
         </div>
@@ -637,6 +834,32 @@ function Atalhos({ peso, estoque, base }: { peso: ReturnType<typeof resumoPeso>;
           <IcoSeta tam={20} className="text-fraco" />
         </Link>
       </div>
+    </section>
+  )
+}
+
+/** Atalho discreto para exportar o PDF para consulta médica quando já há 4+ aplicações feitas. */
+function CartaoRelatorio({ relatorio, base }: { relatorio: ProtocoloParaRelatorio; base: Base }) {
+  return (
+    <section aria-label={t('Relatório PDF para consulta médica')} className="anima-entrada" style={{ '--i': 5 } as CSSProperties}>
+      <Link
+        to={`/protocolos/${relatorio.protocolo.id}/relatorio`}
+        data-cartao-relatorio=""
+        style={bordaCor(relatorio.protocolo)}
+        className="card tocavel flex min-h-[68px] items-center gap-3 border-l-4 px-4 py-3"
+      >
+        <IcoProtocolos tam={20} className="shrink-0 text-fraco" />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-sm font-semibold text-texto">{t('Relatório PDF para consulta médica')}</span>
+          <span className="text-sm text-fraco">
+            {nomeProtocolo(relatorio.protocolo, base.itens, base.subs)} · {t('{n} doses registradas', { n: relatorio.feitas })}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1 text-sm font-semibold text-acento">
+          {t('Exportar')}
+          <IcoSeta tam={16} className="text-acento" />
+        </span>
+      </Link>
     </section>
   )
 }

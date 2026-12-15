@@ -4,7 +4,6 @@ import { createHashRouter, Navigate, RouterProvider } from 'react-router'
 import { registerSW } from 'virtual:pwa-register'
 import './index.css'
 import './sistema/instalar.ts' // captura beforeinstallprompt o quanto antes
-import { marcarApp } from './sistema/loja.ts'
 import { ErroGeral, Inicio, NaoEncontrada, Raiz, avisarNovaVersao } from './app.tsx'
 import { AvisoAntigo, BoasVindas, Instalar, Saida } from './telas/inicio.tsx'
 import { Hoje } from './telas/hoje.tsx'
@@ -20,6 +19,7 @@ import {
 } from './telas/protocolo-novo.tsx'
 import { CompararFotos, DetalheMedida, Fotos, NovaFoto, NovaMedicao, Peso } from './telas/corpo.tsx'
 import { Estoque, FormFrasco, Reconstituicao } from './telas/estoque.tsx'
+import { CalculadoraRapida } from './telas/calculadora-rapida.tsx'
 import { ligarTransicoes } from './ui/transicao.ts'
 import { Acompanhar } from './telas/acompanhar.tsx'
 import { GuardaPago, Planos } from './telas/pago.tsx'
@@ -40,8 +40,6 @@ try {
 } catch {
   /* navegador sem armazenamento local: nada a limpar */
 }
-
-marcarApp() // antes de tudo: o referrer do app Android só vale na 1ª carga
 
 const router = createHashRouter([
   {
@@ -88,6 +86,7 @@ const router = createHashRouter([
       { path: 'peso/fotos/comparar', element: <GuardaPago motivo="antes-depois"><CompararFotos /></GuardaPago> },
 
       { path: 'estoque', element: <Estoque /> },
+      { path: 'estoque/calculadora', element: <CalculadoraRapida /> },
       { path: 'estoque/frasco/novo', element: <FormFrasco /> },
       { path: 'estoque/frasco/:id', element: <FormFrasco /> },
       { path: 'estoque/frasco/:id/reconstituir', element: <Reconstituicao /> },

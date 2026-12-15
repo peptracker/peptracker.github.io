@@ -1,16 +1,17 @@
 // T30 Peso e medidas (+E40), M41 medição, T41 detalhe da medida, T42 fotos, M42 nova foto, T43 comparar.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
-import { repo, useBase, useConfig, useFotos, type Base } from '../dados/index.ts'
+import { repo, useBase, useConfig, useFotos } from '../dados/index.ts'
 import { dataBr, dataMedia, difDias, hojeStr, somaDias } from '../dominio/datas.ts'
 import { erroNumero, fmtNum, lerNumero, numeroAmbiguo } from '../dominio/calculos.ts'
-import { nomeProtocolo } from '../dominio/nomes.ts'
+import { marcosDeDose, resumoEvolucaoPeso } from '../dominio/peso-marcos.ts'
 import { progressoMeta } from '../dominio/relatorio.ts'
 import type { Angulo, Foto, Medicao } from '../dominio/tipos.ts'
 import { NumeroAnimado } from '../ui/celebracao.tsx'
 import { Cabecalho, Carregando, Chips, Dialogo, NaoAchou, Nota, Tela, Vazio } from '../ui/base.tsx'
 import { useVoltar } from '../ui/navegar.ts'
 import { Grafico } from '../ui/Grafico.tsx'
+import { Regua } from '../ui/desenhos.tsx'
 import { IcoCamera, IcoImagem, IcoMais, IcoPeso, IcoSeta, IcoLixo } from '../ui/icones.tsx'
 import { useToast } from '../ui/toast.tsx'
 import { BotaoAcao } from '../ui/acao.tsx'
@@ -57,10 +58,6 @@ function fmtVar(v: number | null, u: string): string {
   return `${s}${fmtNum(Math.abs(v), 1)} ${u}`
 }
 
-function marcos(base: Base) {
-  return base.protocolos.map((p) => ({ dia: p.inicio, rotulo: t('Início {nome}', { nome: nomeProtocolo(p, base.itens, base.subs) }) }))
-}
-
 /** Meta de peso: a pessoa define o valor (o app não sugere). Mostra quanto falta e uma barra desde o primeiro peso. */
 function MetaPeso({ serie }: { serie: { valor: number }[] }) {
   const meta = useConfig('metaPesoKg')
@@ -95,8 +92,11 @@ function MetaPeso({ serie }: { serie: { valor: number }[] }) {
             <button type="button" className="btn-texto text-sm" onClick={abrir}>{t('Mudar meta')}</button>
           </div>
           {pr && (
-            <div role="progressbar" aria-label={t('Caminho até a meta')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pr.fracao * 100)} className="h-1.5 overflow-hidden rounded-full bg-sup2">
-              <div className="h-full rounded-full bg-ok" style={{ width: `${pr.fracao * 100}%` }} />
+            <div className="flex flex-col gap-1">
+              <div role="progressbar" aria-label={t('Caminho até a meta')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pr.fracao * 100)} className="h-2 overflow-hidden rounded-full bg-sup2">
+                <div className="barra-anima h-full w-full rounded-full bg-ok" style={{ transform: `translateX(${-(100 - Math.round(pr.fracao * 100))}%)` }} />
+              </div>
+              <Regua />
             </div>
           )}
         </div>
@@ -144,18 +144,38 @@ export function Peso() {
   const hoje = hojeStr()
   const noPeriodo = sPeso.filter((p) => p.dia >= somaDias(hoje, -periodo))
   const atual = sPeso[sPeso.length - 1]
+  const resumo = resumoEvolucaoPeso(sPeso)
+  const var30 = variacao(sPeso)
+  const maisDe30 = sPeso.length >= 2 && difDias(sPeso[0].dia, sPeso[sPeso.length - 1].dia) > 30
+  const marcos = marcosDeDose(base)
   return (
     <Tela>
       {cab}
       <div className="card flex flex-col gap-3 p-4">
-        <Link to="/peso/medida/peso" className="flex items-end justify-between">
+        <Link to="/peso/medida/peso" className="flex min-h-11 items-end justify-between">
           <span className="flex flex-col gap-0.5">
             <span className="text-xs font-medium text-fraco">{t('Peso atual')}</span>
             <span className="text-figura leading-none font-semibold">{atual ? <><NumeroAnimado valor={atual.valor} formatar={(v) => fmtNum(v, 1)} /> <span className="text-lg text-fraco">kg</span></> : '—'}</span>
           </span>
-          {variacao(sPeso) !== null && <span className="rounded-md bg-sup2 px-2 py-1 text-sm font-medium text-suave">{fmtVar(variacao(sPeso), 'kg')} {t('em 30 dias')}</span>}
+          {var30 !== null && (!resumo || maisDe30) && <span className="rounded-md bg-sup2 px-2 py-1 text-sm font-medium text-suave">{fmtVar(var30, 'kg')} {t('em 30 dias')}</span>}
         </Link>
-        <Grafico pontos={noPeriodo} marcos={marcos(base)} meta={noPeriodo.length ? meta.valor : undefined} unidade="kg" descricao={t('Peso nos últimos {n} dias', { n: periodo })} />
+        {resumo && (
+          <div className="grid grid-cols-3 gap-2 rounded-xl bg-fundo px-3 py-2.5">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-xs font-medium text-fraco">{t('Início')}</span>
+              <span className="text-base font-semibold text-texto">{fmtNum(resumo.inicio, 1)} kg</span>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <span className="text-xs font-medium text-fraco">{t('Atual')}</span>
+              <span className="text-base font-semibold text-texto">{fmtNum(resumo.atual, 1)} kg</span>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <span className="text-xs font-medium text-fraco">{t('Total')}</span>
+              <span className="text-base font-semibold text-texto">{fmtVar(resumo.variacao, 'kg')}</span>
+            </div>
+          </div>
+        )}
+        <Grafico pontos={noPeriodo} marcos={marcos} meta={noPeriodo.length ? meta.valor : undefined} unidade="kg" descricao={t('Peso nos últimos {n} dias', { n: periodo })} />
         <MetaPeso serie={sPeso} />
         <div role="tablist" aria-label={t('Período')} className="grid grid-cols-3 gap-1 rounded-xl bg-fundo p-1">
           {([7, 30, 90] as const).map((p) => (
@@ -168,7 +188,7 @@ export function Peso() {
           const s = serie(base.medicoes, c)
           const v = s[s.length - 1]
           return (
-            <Link key={c} to={`/peso/medida/${c}`} className="card flex min-h-[84px] flex-col gap-1 p-4">
+            <Link key={c} to={`/peso/medida/${c}`} className="card tocavel flex min-h-[84px] flex-col gap-1 p-4">
               <span className="text-sm font-medium text-fraco">{nome}</span>
               <span className="text-xl font-semibold">{v ? `${fmtNum(v.valor, 1)} ${u}` : '—'}</span>
               <span className="text-mini font-medium text-suave">{v ? fmtVar(variacao(s), u) || t('Só 1 registro') : t('Sem registro')}</span>
@@ -176,7 +196,7 @@ export function Peso() {
           )
         })}
       </div>
-      <Link to="/peso/fotos" className="card flex min-h-[60px] items-center justify-between px-4">
+      <Link to="/peso/fotos" className="card tocavel flex min-h-[60px] items-center justify-between px-4">
         <span className="flex items-center gap-3 text-base font-medium"><IcoImagem className="text-fraco" /> {t('Fotos de progresso')}</span>
         <span className="flex items-center gap-1 text-sm text-fraco">{fotos.length} <IcoSeta tam={20} /></span>
       </Link>
@@ -304,10 +324,10 @@ export function DetalheMedida() {
         {v !== null && <span className="text-sm font-medium text-suave">{fmtVar(v, info.u)} {t('em 30 dias')}</span>}
       </div>
       <div className="card p-3">
-        <Grafico pontos={s} marcos={marcos(base)} unidade={info.u} descricao={t('{nome} ao longo do tempo', { nome: info.t })} />
+        <Grafico pontos={s} marcos={marcosDeDose(base)} unidade={info.u} descricao={t('{nome} ao longo do tempo', { nome: info.t })} />
       </div>
       {s.length === 1 && <Nota>{t('Só 1 registro até agora. Com mais medições, a linha aparece.')}</Nota>}
-      <p className="m-0 text-sm leading-relaxed text-fraco">{t('A linha tracejada marca quando um protocolo começou. O app não afirma que uma coisa causou a outra.')}</p>
+      <p className="m-0 text-sm leading-relaxed text-fraco">{t('A linha tracejada marca inícios de protocolo e mudanças de dose registradas. O app não afirma que uma coisa causou a outra.')}</p>
       {s.length === 0 && <Vazio titulo={t('Sem registros')} texto={t('Ainda não há {nome} registrado.', { nome: info.t.toLowerCase() })}><Link className="btn-primario" to="/peso/medicao/nova">{t('Registrar')}</Link></Vazio>}
       <div className="card flex flex-col">
         {[...s].reverse().map((p) => (

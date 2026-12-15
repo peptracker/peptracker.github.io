@@ -1,7 +1,7 @@
 // Painel da tela Hoje: a semana (seg a dom), as próximas doses, os avisos que pedem atenção e os
 // atalhos de peso e estoque. Puro e testado (painel.test.ts). Só conta o que a pessoa cadastrou e
 // registrou: não sugere dose, não julga e não tem meta.
-import type { Aplicacao, Frasco, ItemProtocolo, Medicao, Protocolo } from './tipos.ts'
+import type { Aplicacao, Escala, Frasco, ItemProtocolo, Medicao, NotaEscala, Protocolo } from './tipos.ts'
 import { TOLERANCIA_ATRASO_MIN, estadoEfetivo, proximosSlots, slotsDoDia, type Slot, type StatusSlot } from './agenda.ts'
 import { diaDe, diaSemana, difDias, instante, somaDias } from './datas.ts'
 import { t } from '../i18n.ts'
@@ -283,4 +283,107 @@ export function saudacao(agora: Date): string {
   if (h >= 5 && h < 12) return t('Bom dia')
   if (h >= 12 && h < 18) return t('Boa tarde')
   return t('Boa noite')
+}
+
+export interface ContagemProximaDose {
+  slot: Slot
+  /** Dias de calendário de hoje até a próxima dose (1 = amanhã). */
+  dias: number
+  /** Fração do intervalo já transcorrida entre a última dose feita (ou início) e a próxima, em [0, 1]. */
+  progresso: number
+  /** Porcentagem inteira (0–100) para barra de progresso. */
+  porcentagem: number
+}
+
+/**
+ * Contagem regressiva e progresso do intervalo até uma dose futura.
+ * O início do intervalo é a última aplicação feita da mesma linha (ou substância no protocolo);
+ * sem registro feito, usa a meia-noite de início do protocolo.
+ */
+export function contagemProximaDose(
+  slot: Slot,
+  protocolos: Protocolo[],
+  aplicacoes: Aplicacao[],
+  agora: Date,
+): ContagemProximaDose {
+  const hoje = diaDe(agora)
+  const dias = difDias(hoje, slot.dia)
+  const agoraMs = agora.getTime()
+  const fimMs = instante(slot.dia, slot.horario).getTime()
+
+  const ultimaDe = (mesmoItem: boolean): number | undefined => {
+    let maior: number | undefined
+    for (const a of aplicacoes) {
+      if (a.status !== 'feita') continue
+      if (mesmoItem ? a.itemId !== slot.itemId : a.protocoloId !== slot.protocoloId || a.substanciaId !== slot.substanciaId) continue
+      const ms = Date.parse(a.dataHora)
+      if (Number.isNaN(ms) || ms > agoraMs || ms >= fimMs) continue
+      if (maior === undefined || ms > maior) maior = ms
+    }
+    return maior
+  }
+
+  const prot = protocolos.find((p) => p.id === slot.protocoloId)
+  const inicioMs = ultimaDe(true) ?? ultimaDe(false) ?? (prot ? instante(prot.inicio, '00:00').getTime() : agoraMs)
+  const duracao = fimMs - inicioMs
+  const progresso = duracao <= 0 ? 0 : Math.min(1, Math.max(0, (agoraMs - inicioMs) / duracao))
+
+  return {
+    slot,
+    dias,
+    progresso,
+    porcentagem: Math.round(progresso * 100),
+  }
+}
+
+export interface EscalaCheckin {
+  protocolo: Protocolo
+  escala: Escala
+  notaHoje: number | undefined
+}
+
+/** Escalas pessoais (0–10) de protocolos ativos, com a nota registrada hoje (se houver). */
+export function escalasParaCheckin(protocolos: Protocolo[], notas: NotaEscala[], hoje: string): EscalaCheckin[] {
+  const notasHoje = new Map<string, number>()
+  for (const n of notas) {
+    if (n.data === hoje) notasHoje.set(n.escalaId, n.valor)
+  }
+  const out: EscalaCheckin[] = []
+  for (const p of protocolos) {
+    if (estadoEfetivo(p, hoje) !== 'ativo' || !p.escalas?.length) continue
+    for (const escala of p.escalas) {
+      out.push({ protocolo: p, escala, notaHoje: notasHoje.get(escala.id) })
+    }
+  }
+  return out
+}
+
+export interface ProtocoloParaRelatorio {
+  protocolo: Protocolo
+  feitas: number
+}
+
+/**
+ * Protocolo ativo com mais aplicações feitas (a partir de `minFeitas`), para destacar o atalho de
+ * relatório PDF na Hoje. Retorna null se nenhum atingir o mínimo.
+ */
+export function protocoloParaRelatorio(
+  protocolos: Protocolo[],
+  aplicacoes: Aplicacao[],
+  hoje: string,
+  minFeitas = 4,
+): ProtocoloParaRelatorio | null {
+  const feitasPorProt = new Map<string, number>()
+  for (const a of aplicacoes) {
+    if (a.status !== 'feita') continue
+    feitasPorProt.set(a.protocoloId, (feitasPorProt.get(a.protocoloId) ?? 0) + 1)
+  }
+  let melhor: ProtocoloParaRelatorio | null = null
+  for (const p of protocolos) {
+    if (estadoEfetivo(p, hoje) !== 'ativo') continue
+    const feitas = feitasPorProt.get(p.id) ?? 0
+    if (feitas < minFeitas) continue
+    if (!melhor || feitas > melhor.feitas) melhor = { protocolo: p, feitas }
+  }
+  return melhor
 }

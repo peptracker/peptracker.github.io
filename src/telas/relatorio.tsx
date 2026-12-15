@@ -254,7 +254,7 @@ function Documento({ r, pessoa, agora }: { r: Relatorio; pessoa?: Pessoa; agora:
       {peso && (
         <section data-bloco className="max-w-[640px]">
           <Titulo>{t('Histórico de peso')}{peso.meta ? ` · ${t('meta definida pela pessoa')}` : ''}</Titulo>
-          <Grafico pontos={peso.serie} meta={peso.meta?.meta} unidade="kg" largura={560} altura={200} descricao={t('Peso no período do protocolo')} />
+          <Grafico pontos={peso.serie} meta={peso.meta?.meta} unidade="kg" largura={560} altura={200} interativo={false} descricao={t('Peso no período do protocolo')} />
         </section>
       )}
 
@@ -444,7 +444,7 @@ function Exportar({ id }: { id?: string }) {
   useEffect(() => {
     if (!r) return
     const titulo = document.title
-    document.title = `${r.nome} - Pep Tracker`
+    document.title = `${r.nome} - Minha Dose`
     return () => void (document.title = titulo)
   }, [r])
 

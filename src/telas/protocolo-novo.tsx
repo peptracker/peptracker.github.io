@@ -78,16 +78,33 @@ function Etapa({ n, titulo, children, rodape, aoVoltar, fecharEmVezDeVoltar }: {
   )
 }
 
-/** /novo (ou /novo?saida=/hoje no primeiro acesso): começa um rascunho limpo. */
+/** /novo (ou /novo?saida=/hoje no primeiro acesso): começa um rascunho limpo (ou pré-preenchido pela calculadora rápida). */
 export function NovoProtocolo() {
   const [params] = useSearchParams()
   const saida = params.get('saida') === '/hoje' ? '/hoje' : undefined
+  const calcMg = params.get('calcMg') ?? undefined
+  const calcMl = params.get('calcMl') ?? undefined
+  const dose = params.get('dose') ?? undefined
+  const unParam = params.get('un')
+  const un = (['mg', 'mcg', 'mL', 'unidades'] as const).find((u) => u === unParam)
   const [id, setId] = useState<string | null>(null)
   useEffect(() => {
     const n = { ...novoRascunho(), saida }
+    if (calcMg || calcMl || dose || un) {
+      n.itens = [
+        {
+          ...n.itens[0],
+          ...(dose ? { doseTxt: dose } : {}),
+          ...(un ? { doseUnidade: un, unidadeAuto: false } : {}),
+          ...(calcMg ? { calcMgTxt: calcMg } : {}),
+          ...(calcMl ? { calcMlTxt: calcMl } : {}),
+        },
+        ...n.itens.slice(1),
+      ]
+    }
     rascunho.iniciar(n)
     setId(n.protocoloId)
-  }, [saida])
+  }, [saida, calcMg, calcMl, dose, un])
   const r = useRascunho()
   // Só segue quando o rascunho na sessão é o que acabou de ser criado (não um antigo, já fechado).
   return id && r?.protocoloId === id ? <Navigate to="/novo/substancia" replace /> : <Carregando />

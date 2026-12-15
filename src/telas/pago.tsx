@@ -1,14 +1,22 @@
-// Freemium (só dentro do app Android): paywall, folhas de bloqueio, plano em Ajustes e telas de volta
-// da compra. No site nada disso aparece (temAcesso devolve sempre true). Sem anúncio. Os textos vendem
-// o que o app faz (organizar, lembrar, relatório); nunca prometem resultado nem falam de dose.
-import { useEffect, useState, type ReactNode } from 'react'
+// Freemium na web: paywall, folhas de bloqueio, plano em Configurações e ativação por código.
+// Sem anúncios. Os textos vendem o que o app faz (organizar, lembrar, relatório); nunca prometem
+// resultado nem falam de dose.
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useBase, useConfig, useFotos } from '../dados/index.ts'
 import { dataBr, hojeStr } from '../dominio/datas.ts'
-import { podeCriarProtocolo, temAcesso, type Recurso, type TipoPlano } from '../plano.ts'
-import { GERENCIAR_ASSINATURA, atualizarPlano, comprar, estadoPlano, fmtPreco, lerPrecos, type Precos } from '../sistema/loja.ts'
-import { Carregando, Sheet, Tela } from '../ui/base.tsx'
-import { IcoAlerta, IcoCadeado, IcoCheck, IcoExterno, IcoFechar, IcoNuvemOff } from '../ui/icones.tsx'
+import { planoAtivo, podeCriarProtocolo, temAcesso, type Recurso, type TipoPlano } from '../plano.ts'
+import {
+  ativarCodigo,
+  fmtPreco,
+  linkCheckout,
+  linkGerenciar,
+  precosAtuais,
+  revalidarPlano,
+  type MotivoErroAtivacao,
+} from '../sistema/loja.ts'
+import { Carregando, Nota, Sheet, Tela } from '../ui/base.tsx'
+import { IcoCadeado, IcoCheck, IcoExterno, IcoFechar } from '../ui/icones.tsx'
 import { Lockup } from '../ui/lockup.tsx'
 import { useVoltar } from '../ui/navegar.ts'
 import { useToast } from '../ui/toast.tsx'
@@ -16,26 +24,34 @@ import { useUrlObjeto } from './corpo.tsx'
 import { t } from '../i18n.ts'
 
 type Motivo = 'protocolo' | 'relatorio' | 'antes-depois'
-const RECURSO: Record<Motivo, Recurso> = { protocolo: 'protocolos-ilimitados', relatorio: 'relatorio-completo', 'antes-depois': 'antes-depois' }
+const RECURSO: Record<Motivo, Recurso> = {
+  protocolo: 'protocolos-ilimitados',
+  relatorio: 'relatorio-completo',
+  'antes-depois': 'antes-depois',
+}
 
 /** Tem acesso ao recurso pago? undefined enquanto lê o plano. */
 export function useAcesso(motivo: Exclude<Motivo, 'protocolo'>): boolean | undefined {
   const plano = useConfig('plano')
-  return plano.carregado ? temAcesso(RECURSO[motivo], estadoPlano(plano.valor)) : undefined
+  return plano.carregado ? temAcesso(RECURSO[motivo], plano.valor) : undefined
 }
 
 /** Pode criar mais um protocolo (novo ou duplicar)? undefined enquanto carrega. */
 export function usePodeCriar(): boolean | undefined {
   const plano = useConfig('plano')
   const base = useBase()
-  return plano.carregado && base ? podeCriarProtocolo(estadoPlano(plano.valor), base.protocolos, hojeStr()) : undefined
+  return plano.carregado && base ? podeCriarProtocolo(plano.valor, base.protocolos, hojeStr()) : undefined
 }
 
 export function SeloPago() {
   return <span className="rounded-full bg-selecionado px-2 py-0.5 text-mini font-semibold text-acento">{t('Pago')}</span>
 }
 
-const NOME_PLANO: Record<TipoPlano, () => string> = { mensal: () => t('Mensal'), anual: () => t('Anual'), vitalicio: () => t('Vitalício') }
+const NOME_PLANO: Record<TipoPlano, () => string> = {
+  mensal: () => t('Mensal'),
+  anual: () => t('Anual'),
+  vitalicio: () => t('Vitalício'),
+}
 
 function FotoPrevia({ blob, data }: { blob: Blob; data: string }) {
   const url = useUrlObjeto(blob)
@@ -60,7 +76,11 @@ export function FolhaPago({ motivo, aoFechar, secundario }: { motivo: Motivo; ao
   const fotos = useFotos()
   const ordenadas = [...(fotos ?? [])].sort((a, b) => a.data.localeCompare(b.data))
   const par = ordenadas.length >= 2 ? [ordenadas[0], ordenadas[ordenadas.length - 1]] : null
-  const titulo = { protocolo: t('Mais de um protocolo ativo é do Pago'), relatorio: t('O relatório completo é do Pago'), 'antes-depois': t('Antes e depois é do Pago') }[motivo]
+  const titulo = {
+    protocolo: t('Mais de um protocolo ativo é do Pago'),
+    relatorio: t('O relatório completo é do Pago'),
+    'antes-depois': t('Antes e depois é do Pago'),
+  }[motivo]
   return (
     <Sheet titulo={titulo} aoFechar={aoFechar}>
       {motivo === 'protocolo' && (
@@ -122,8 +142,6 @@ export function GuardaPago({ motivo, children }: { motivo: Motivo; children: Rea
   return <Tela><FolhaPago motivo={motivo} aoFechar={sair} /></Tela>
 }
 
-type EstadoCompra = 'escolher' | 'ok' | 'falha' | 'sem-loja'
-
 function TelaResultado({ icone, cor, titulo, children }: { icone: ReactNode; cor: string; titulo: string; children: ReactNode }) {
   return (
     <Tela className="min-h-dvh justify-center">
@@ -134,47 +152,39 @@ function TelaResultado({ icone, cor, titulo, children }: { icone: ReactNode; cor
   )
 }
 
-/** /planos: paywall com os preços da loja e as telas de volta da compra. */
+function textoErroAtivacao(motivo: MotivoErroAtivacao): string {
+  switch (motivo) {
+    case 'formato':
+      return t('Digite o código completo (pelo menos 6 letras ou números).')
+    case 'invalido':
+      return t('Código não encontrado. Confira as letras e tente de novo.')
+    case 'expirado':
+      return t('Este código expirou.')
+    case 'cancelado':
+      return t('Esta assinatura foi cancelada.')
+    case 'sem-servidor':
+      return t('A ativação por código está sendo configurada neste site.')
+    case 'rede':
+      return t('Não foi possível confirmar agora. Tente de novo em instantes.')
+  }
+}
+
+/** /planos: paywall na web + ativação por código. */
 export function Planos() {
   const voltarOu = useVoltar()
-  const toast = useToast()
   const plano = useConfig('plano')
-  const [precos, setPrecos] = useState<Precos | null | undefined>(undefined)
   const [escolha, setEscolha] = useState<TipoPlano>('anual')
-  const [estado, setEstado] = useState<EstadoCompra>('escolher')
+  const [codigo, setCodigo] = useState('')
+  const [erroCodigo, setErroCodigo] = useState<string | null>(null)
   const [ocupado, setOcupado] = useState(false)
-  const [tentativa, setTentativa] = useState(0)
-
-  useEffect(() => {
-    let vivo = true
-    setPrecos(undefined)
-    void lerPrecos().then((p) => vivo && setPrecos(p))
-    return () => void (vivo = false)
-  }, [tentativa])
+  const [ativado, setAtivado] = useState<TipoPlano | null>(null)
 
   const sair = () => voltarOu('/ajustes')
-  const assinar = async () => {
-    setOcupado(true)
-    const r = await comprar(escolha)
-    setOcupado(false)
-    // cancelar na janela da loja volta ao paywall sem mensagem de erro
-    if (r !== 'cancelado') setEstado(r === 'ok' ? 'ok' : r)
-  }
-  const restaurar = async () => {
-    setOcupado(true)
-    const r = await atualizarPlano()
-    setOcupado(false)
-    if (r === undefined) setEstado('sem-loja')
-    else if (r) setEstado('ok')
-    else toast({ tipo: 'info', titulo: t('Nenhuma compra encontrada'), texto: t('Esta conta do Google Play não tem o Pago.') })
-  }
-  const botaoRestaurar = <button type="button" className="btn-secundario" disabled={ocupado} onClick={() => void restaurar()}>{t('Restaurar compra')}</button>
 
-  if (estado === 'ok') {
-    const tipo = plano.valor?.tipo ?? escolha
+  if (ativado) {
     return (
       <TelaResultado icone={<IcoCheck tam={36} />} cor="bg-ok-fundo text-ok" titulo={t('Pronto, o Pago está ativo')}>
-        <p className="m-0 text-base leading-relaxed text-suave">{t('Plano {plano}. Agora você tem:', { plano: NOME_PLANO[tipo]().toLowerCase() })}</p>
+        <p className="m-0 text-base leading-relaxed text-suave">{t('Plano {plano}. Agora você tem:', { plano: NOME_PLANO[ativado]().toLowerCase() })}</p>
         <ul className="m-0 list-disc pl-5 text-base leading-relaxed text-suave">
           <li>{t('Protocolos ilimitados')}</li>
           <li>{t('Relatório PDF completo')}</li>
@@ -184,35 +194,32 @@ export function Planos() {
       </TelaResultado>
     )
   }
-  if (estado === 'falha') {
-    return (
-      <TelaResultado icone={<IcoAlerta tam={36} />} cor="bg-sup2 text-erro" titulo={t('A compra não foi concluída')}>
-        <p className="m-0 text-base leading-relaxed text-suave">{t('A loja não confirmou o pagamento. Nada mudou no app e seus registros estão salvos.')}</p>
-        <p className="m-0 text-sm text-fraco">{t('Se a cobrança aparecer na sua conta da loja, toque em “Restaurar compra”.')}</p>
-        <button type="button" className="btn-primario mt-4" disabled={ocupado} onClick={() => setEstado('escolher')}>{t('Tentar de novo')}</button>
-        {botaoRestaurar}
-        <button type="button" className="btn-texto" onClick={sair}>{t('Voltar')}</button>
-      </TelaResultado>
-    )
-  }
-  if (estado === 'sem-loja' || precos === null) {
-    return (
-      <TelaResultado icone={<IcoNuvemOff tam={36} />} cor="bg-sup2 text-suave" titulo={t('Sem conexão com a loja')}>
-        <p className="m-0 text-base leading-relaxed text-suave">{t('Para assinar ou restaurar a compra, conecte o aparelho à internet.')}</p>
-        <p className="m-0 text-sm text-fraco">{t('O resto do app funciona sem internet: registrar dose, ver o Hoje e fazer backup.')}</p>
-        <button type="button" className="btn-primario mt-4" onClick={() => { setEstado('escolher'); setTentativa((n) => n + 1) }}>{t('Tentar de novo')}</button>
-        <button type="button" className="btn-texto" onClick={sair}>{t('Voltar')}</button>
-      </TelaResultado>
-    )
-  }
 
-  const preco = (tipo: TipoPlano) => (precos ? fmtPreco(precos[tipo].valor, precos[tipo].moeda) : '')
+  const precos = precosAtuais()
+  const preco = (tipo: TipoPlano) => fmtPreco(precos[tipo].valor, precos[tipo].moeda)
   const opcoes: { tipo: TipoPlano; sub: string }[] = [
-    { tipo: 'anual', sub: precos ? t('{preco} por mês, cobrado por ano', { preco: fmtPreco(precos.anual.valor / 12, precos.anual.moeda) }) : '' },
+    { tipo: 'anual', sub: t('{preco} por mês, cobrado por ano', { preco: fmtPreco(precos.anual.valor / 12, precos.anual.moeda) }) },
     { tipo: 'mensal', sub: t('Cancele quando quiser') },
     { tipo: 'vitalicio', sub: t('Pagamento único, sem renovação') },
   ]
-  const rotuloAssinar = { anual: t('Assinar anual por {preco}', { preco: preco('anual') }), mensal: t('Assinar mensal por {preco}', { preco: preco('mensal') }), vitalicio: t('Comprar vitalício por {preco}', { preco: preco('vitalicio') }) }[escolha]
+  const rotuloAssinar = {
+    anual: t('Assinar anual por {preco}', { preco: preco('anual') }),
+    mensal: t('Assinar mensal por {preco}', { preco: preco('mensal') }),
+    vitalicio: t('Comprar vitalício por {preco}', { preco: preco('vitalicio') }),
+  }[escolha]
+  const checkout = linkCheckout(escolha)
+  const jaPago = plano.carregado && planoAtivo(plano.valor)
+
+  const enviarCodigo = async (e: FormEvent) => {
+    e.preventDefault()
+    setErroCodigo(null)
+    setOcupado(true)
+    const r = await ativarCodigo(codigo)
+    setOcupado(false)
+    if (r.ok) setAtivado(r.tipo)
+    else setErroCodigo(textoErroAtivacao(r.motivo))
+  }
+
   return (
     <Tela>
       <div className="flex items-center justify-between">
@@ -220,9 +227,12 @@ export function Planos() {
         <button type="button" className="icone-btn -mr-2.5" aria-label={t('Fechar')} onClick={sair}><IcoFechar /></button>
       </div>
       <div className="flex flex-col gap-2">
-        <h1 className="text-titulo leading-tight font-semibold">{t('Libere o Pep Tracker completo')}</h1>
+        <h1 className="text-titulo leading-tight font-semibold">{t('Libere o Minha Dose completo')}</h1>
         <p className="m-0 text-base leading-relaxed text-suave">{t('Mais protocolos, o relatório inteiro e o antes e depois. Seus registros continuam só no aparelho.')}</p>
       </div>
+      {jaPago && (
+        <Nota>{t('Este aparelho já está com o Pago ativo.')}</Nota>
+      )}
       <ul className="m-0 flex list-none flex-col gap-3.5 p-0 text-base">
         {[
           [t('Protocolos ilimitados'), t('Acompanhe quantos você quiser ao mesmo tempo.')],
@@ -235,34 +245,59 @@ export function Planos() {
           </li>
         ))}
       </ul>
-      {precos === undefined ? (
-        <>
-          <p role="status" className="m-0 text-sm text-fraco">{t('Buscando os preços na loja…')}</p>
-          <Carregando linhas={3} />
-        </>
-      ) : (
-        <fieldset className="m-0 flex flex-col gap-2.5 border-0 p-0">
-          <legend className="mb-2.5 p-0 text-sm text-fraco">{t('Escolha o plano')}</legend>
-          {opcoes.map(({ tipo, sub }) => (
-            <label key={tipo} className={`relative flex min-h-11 items-center gap-3 rounded-2xl p-4 ${escolha === tipo ? 'border-2 border-acento bg-selecionado' : 'border border-linha bg-sup'}`}>
-              {tipo === 'anual' && <span className="absolute -top-3 right-3.5 rounded-full bg-acento px-2.5 py-0.5 text-mini font-semibold text-sobre-acento">{t('Cerca de metade do mensal')}</span>}
-              <input type="radio" name="plano" className="h-5.5 w-5.5 shrink-0" checked={escolha === tipo} onChange={() => setEscolha(tipo)} />
-              <span className="flex flex-1 flex-col"><b className="font-semibold">{NOME_PLANO[tipo]()}</b><span className="text-sm text-suave">{sub}</span></span>
-              <b className="font-semibold">{preco(tipo)}</b>
-            </label>
-          ))}
-        </fieldset>
-      )}
+
+      <fieldset className="m-0 flex flex-col gap-2.5 border-0 p-0">
+        <legend className="mb-2.5 p-0 text-sm text-fraco">{t('Escolha o plano')}</legend>
+        {opcoes.map(({ tipo, sub }) => (
+          <label key={tipo} className={`relative flex min-h-11 items-center gap-3 rounded-2xl p-4 ${escolha === tipo ? 'border-2 border-acento bg-selecionado' : 'border border-linha bg-sup'}`}>
+            {tipo === 'anual' && (
+              <span className="absolute -top-3 right-3.5 rounded-full border border-acento bg-selecionado px-2.5 py-0.5 text-mini font-semibold text-acento">
+                {t('Cerca de metade do mensal')}
+              </span>
+            )}
+            <input type="radio" name="plano" className="h-5.5 w-5.5 shrink-0" checked={escolha === tipo} onChange={() => setEscolha(tipo)} />
+            <span className="flex flex-1 flex-col"><b className="font-semibold">{NOME_PLANO[tipo]()}</b><span className="text-sm text-suave">{sub}</span></span>
+            <b className="font-semibold">{preco(tipo)}</b>
+          </label>
+        ))}
+      </fieldset>
+
       <div className="flex flex-col gap-2">
-        <button type="button" className="btn-primario" disabled={!precos || ocupado} onClick={() => void assinar()}>{precos ? rotuloAssinar : t('Ver planos')}</button>
-        <p className="m-0 text-center text-sm text-fraco">{t('Pago pela sua conta do Google Play.')}</p>
+        {checkout ? (
+          <>
+            <a href={checkout} target="_blank" rel="noopener" className="btn-primario">
+              {rotuloAssinar} <IcoExterno tam={20} />
+            </a>
+            <p className="m-0 text-center text-sm text-fraco">{t('Pagamento via Pix ou cartão. O código de ativação chega no seu e-mail.')}</p>
+          </>
+        ) : (
+          <Nota>{t('O pagamento online está sendo configurado. Se você já recebeu um código, digite abaixo.')}</Nota>
+        )}
       </div>
-      {botaoRestaurar}
-      {precos && (
-        <p className="m-0 text-mini leading-relaxed text-fraco">
-          {t('A assinatura anual custa {anual} por ano e a mensal {mensal} por mês. A cobrança é feita na sua conta do Google Play quando você confirma a compra. A assinatura renova automaticamente pelo mesmo valor e período, a menos que seja cancelada pelo menos 24 horas antes do fim do período atual. Gerencie ou cancele na sua conta do Google Play. O vitalício é cobrado uma vez e não renova.', { anual: preco('anual'), mensal: preco('mensal') })}
-        </p>
-      )}
+
+      <form onSubmit={(e) => void enviarCodigo(e)} className="card flex flex-col gap-3 p-4">
+        <div className="flex flex-col gap-0.5">
+          <h2 className="text-lg font-semibold">{t('Já tem um código?')}</h2>
+          <label htmlFor="campo-codigo" className="text-sm text-suave">{t('Código de ativação')}</label>
+        </div>
+        <input
+          id="campo-codigo"
+          type="text"
+          className="campo font-mono uppercase"
+          placeholder={t('Ex.: MD-ABCD-1234')}
+          autoCapitalize="characters"
+          autoComplete="off"
+          spellCheck={false}
+          value={codigo}
+          onChange={(e) => { setCodigo(e.target.value); if (erroCodigo) setErroCodigo(null) }}
+        />
+        {erroCodigo && <p role="alert" className="m-0 text-sm font-medium text-erro">{erroCodigo}</p>}
+        <button type="submit" className="btn-secundario" disabled={ocupado}>{t('Ativar código')}</button>
+      </form>
+
+      <p className="m-0 text-mini leading-relaxed text-fraco">
+        {t('Pagamento via Pix ou cartão. Você tem até 7 dias após a compra para pedir reembolso (Código de Defesa do Consumidor). Cancele quando quiser, sem precisar falar com ninguém. O pagamento acontece fora do app: nenhum dado de saúde é compartilhado.')}
+      </p>
       <p className="m-0 flex justify-center gap-4 text-sm">
         <Link to="/termos" className="link">{t('Termos de uso')}</Link>
         <Link to="/privacidade" className="link">{t('Política de privacidade')}</Link>
@@ -271,42 +306,64 @@ export function Planos() {
   )
 }
 
-/** Seção "Plano" no topo dos Ajustes (só no app Android). */
+/** Seção "Plano" no topo das Configurações. */
 export function SecaoPlano() {
   const plano = useConfig('plano')
   const toast = useToast()
   const [ocupado, setOcupado] = useState(false)
-  if (!plano.carregado || !estadoPlano(plano.valor).app) return null
+  if (!plano.carregado) return null
   const p = plano.valor
-  const restaurar = async () => {
+  const ativo = planoAtivo(p)
+  const gerenciar = linkGerenciar()
+
+  const verificar = async () => {
     setOcupado(true)
-    const r = await atualizarPlano()
+    const r = await revalidarPlano()
     setOcupado(false)
-    toast({ tipo: 'info', titulo: r === undefined ? t('Sem conexão com a loja') : r ? t('Pronto, o Pago está ativo') : t('Nenhuma compra encontrada'), texto: r === undefined ? t('Para assinar ou restaurar a compra, conecte o aparelho à internet.') : r ? NOME_PLANO[r]() : t('Esta conta do Google Play não tem o Pago.') })
+    if (r === undefined) {
+      toast({
+        tipo: 'info',
+        titulo: t('Não deu para verificar agora'),
+        texto: t('Sem conexão ou servidor indisponível. O seu plano continua válido por até 7 dias sem internet.'),
+      })
+    } else if (r) {
+      toast({ tipo: 'info', titulo: t('Plano atualizado'), texto: NOME_PLANO[r]() })
+    } else {
+      toast({ tipo: 'info', titulo: t('Nenhum plano ativo'), texto: t('Seu plano venceu ou foi cancelado.') })
+    }
   }
+
   return (
     <section className="flex flex-col gap-2">
       <h2 className="text-xs font-medium text-fraco">{t('Plano')}</h2>
       <div className="card flex flex-col gap-1.5 p-4">
         <span className="text-sm text-fraco">{t('Plano atual')}</span>
-        {p ? (
+        {ativo && p ? (
           <>
-            <b className="flex items-center gap-2 text-xl font-semibold">{t('Pago')} · {NOME_PLANO[p.tipo]()}<span className="rounded-full bg-ok-fundo px-2.5 py-0.5 text-mini font-semibold text-ok">{t('Ativo')}</span></b>
-            <span className="text-sm text-suave">{p.tipo === 'vitalicio' ? t('Pagamento único, sem renovação') : t('Renova automaticamente pela sua conta do Google Play.')}</span>
-            {p.tipo !== 'vitalicio' && (
-              <>
-                <a href={GERENCIAR_ASSINATURA} target="_blank" rel="noopener" className="btn-secundario mt-2">{t('Gerenciar assinatura')} <IcoExterno tam={20} /></a>
-                <span className="text-center text-mini text-fraco">{t('Abre o Google Play')}</span>
-              </>
+            <b className="flex items-center gap-2 text-xl font-semibold">
+              {t('Pago')} · {NOME_PLANO[p.tipo]()}
+              <span className="rounded-full bg-ok-fundo px-2.5 py-0.5 text-mini font-semibold text-ok">{t('Ativo')}</span>
+            </b>
+            {p.tipo === 'vitalicio' ? (
+              <span className="text-sm text-suave">{t('Pagamento único, sem renovação')}</span>
+            ) : p.validoAte ? (
+              <span className="text-sm text-suave">{t('Válido até {data}', { data: dataBr(p.validoAte.slice(0, 10)) })}</span>
+            ) : null}
+            {p.tipo !== 'vitalicio' && gerenciar && (
+              <a href={gerenciar} target="_blank" rel="noopener" className="btn-secundario mt-2">
+                {t('Gerenciar assinatura')} <IcoExterno tam={20} />
+              </a>
             )}
-            <button type="button" className="btn-texto text-acento" disabled={ocupado} onClick={() => void restaurar()}>{t('Restaurar compra')}</button>
+            <button type="button" className="btn-texto text-acento" disabled={ocupado} onClick={() => void verificar()}>
+              {t('Verificar plano')}
+            </button>
           </>
         ) : (
           <>
             <b className="text-xl font-semibold">{t('Grátis')}</b>
             <span className="text-sm text-suave">{t('1 protocolo ativo e resumo em PDF.')}</span>
             <Link to="/planos" className="btn-primario mt-2">{t('Ver planos')}</Link>
-            <button type="button" className="btn-secundario" disabled={ocupado} onClick={() => void restaurar()}>{t('Restaurar compra')}</button>
+            <Link to="/planos" className="btn-secundario">{t('Já tenho um código')}</Link>
           </>
         )}
       </div>

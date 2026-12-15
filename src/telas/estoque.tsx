@@ -27,7 +27,7 @@ import type { Frasco, ItemProtocolo, Substancia, UnidadeDose } from '../dominio/
 import { NumeroAnimado } from '../ui/celebracao.tsx'
 import { Cabecalho, Carregando, Chips, Dialogo, NaoAchou, Nota, Tela, Vazio } from '../ui/base.tsx'
 import { useVoltar } from '../ui/navegar.ts'
-import { IcoAlerta, IcoMais } from '../ui/icones.tsx'
+import { IcoAlerta, IcoMais, IcoSeta } from '../ui/icones.tsx'
 import { DesenhoBancada, Regua, SeringaDesenho } from '../ui/desenhos.tsx'
 import { useToast } from '../ui/toast.tsx'
 import { BotaoAcao, useAcao } from '../ui/acao.tsx'
@@ -84,6 +84,7 @@ export function Estoque() {
         <h1 className="text-titulo font-semibold">{t('Estoque')}</h1>
         <Vazio desenho={<DesenhoBancada />} titulo={t('Nenhum frasco cadastrado')} texto={t('Cadastre seus frascos para ver quanto resta, quando vencem e as unidades na seringa. É opcional: o app funciona sem isso.')}>
           <Link to="/estoque/frasco/novo" className="btn-primario">{t('Adicionar frasco')}</Link>
+          <Link to="/estoque/calculadora" className="btn-secundario">{t('Calculadora rápida')}</Link>
         </Vazio>
       </Tela>
     )
@@ -171,6 +172,13 @@ export function Estoque() {
         <div className="flex flex-col gap-1 px-3"><span className={`text-mini font-medium ${vencendo ? 'text-aviso-texto' : 'text-fraco'}`}>{t('Vencem em {n} dias', { n: DIAS_AVISO_VENCIMENTO })}</span><b className={`text-xl font-medium ${vencendo ? 'text-aviso' : ''}`}>{vencendo}</b></div>
         <div className="flex flex-col gap-1 px-3"><span className="text-mini font-medium text-fraco">{t('Gasto no mês')}</span><b className="text-base font-medium">{fmtReais(gastoMes)}</b></div>
       </div>
+      <Link to="/estoque/calculadora" className="card tocavel flex min-h-[52px] items-center justify-between gap-3 px-4 py-3">
+        <span className="flex flex-col gap-0.5">
+          <b className="text-base font-semibold text-texto">{t('Calculadora rápida')}</b>
+          <span className="text-sm text-fraco">{t('Converter dose e unidades sem cadastrar frasco')}</span>
+        </span>
+        <IcoSeta tam={20} className="shrink-0 text-acento" />
+      </Link>
       {emUso.length === 0 && <p className="m-0 card p-4 text-sm text-suave">{t('Nenhum frasco em uso.')}</p>}
       {emUso.sort((a, b) => (a.status === b.status ? 0 : a.status === 'reconstituido' ? -1 : 1)).map((f, k) => card(f, k))}
       {antigos.length > 0 && (

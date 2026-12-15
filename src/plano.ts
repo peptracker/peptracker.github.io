@@ -1,30 +1,53 @@
-// Freemium: responde "tem Pago?". Regras puras (testadas em plano.test.ts); a loja fica em sistema/loja.ts.
-// O limite só existe dentro do app Android (TWA, compra pela Google Play). No site tudo continua liberado.
+// Freemium na web: responde "tem Pago?". Regras puras (testadas em plano.test.ts); cobrança e
+// ativação por código ficam em sistema/loja.ts.
 import { estadoEfetivo } from './dominio/agenda.ts'
 import type { Protocolo } from './dominio/tipos.ts'
 
-/** IDs dos produtos na Play Console (único lugar). */
-export const PRODUTOS = { mensal: 'pep_mensal', anual: 'pep_anual', vitalicio: 'pep_vitalicio' } as const
-export type TipoPlano = keyof typeof PRODUTOS
+export type TipoPlano = 'mensal' | 'anual' | 'vitalicio'
 
-/** Último status da loja guardado no aparelho (sem ele: grátis). `em` = quando a loja confirmou. */
+/** Último status do plano guardado no aparelho (sem ele: grátis). `em` = última verificação. */
 export interface Plano {
   tipo: TipoPlano
   em: string
-}
-
-export interface EstadoPlano {
-  /** aberto dentro do app Android (TWA) */
-  app: boolean
-  plano?: Plano
+  validoAte?: string
+  codigo?: string
 }
 
 export type Recurso = 'protocolos-ilimitados' | 'relatorio-completo' | 'antes-depois'
 
-/** Fora do app (site) tudo é liberado; no app, os recursos pagos pedem um plano ativo. */
-export function temAcesso(recurso: Recurso, e: EstadoPlano): boolean {
+/** Dias após o vencimento em que o aparelho ainda mantém o Pago offline caso não consiga validar. */
+export const CARENCIA_OFFLINE_DIAS = 7
+
+/** Valores de referência na web (BRL para pt, USD para en). */
+export const PRECOS_WEB = {
+  BRL: { mensal: 14.9, anual: 89.9, vitalicio: 199.9 },
+  USD: { mensal: 3.99, anual: 24.99, vitalicio: 59.99 },
+} as const
+
+const DIA_MS = 86_400_000
+
+/** Padroniza o código digitado (maiúsculas, sem espaços, mantendo letras, números e hífen). */
+export function normalizarCodigo(texto: string): string {
+  return texto.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '')
+}
+
+/** Confere se o código tem pelo menos 6 letras ou números. */
+export function codigoFormatoValido(texto: string): boolean {
+  return normalizarCodigo(texto).replace(/-/g, '').length >= 6
+}
+
+/** O plano guardado no aparelho dá acesso ao Pago neste momento? */
+export function planoAtivo(plano: Plano | undefined, agoraMs = Date.now()): boolean {
+  if (!plano) return false
+  if (plano.tipo === 'vitalicio' || !plano.validoAte) return true
+  const fim = Date.parse(plano.validoAte)
+  return !Number.isNaN(fim) && agoraMs <= fim + CARENCIA_OFFLINE_DIAS * DIA_MS
+}
+
+/** Os recursos pagos ficam liberados enquanto o plano estiver ativo. */
+export function temAcesso(recurso: Recurso, plano: Plano | undefined, agoraMs = Date.now()): boolean {
   void recurso // hoje os três recursos pagos seguem a mesma regra
-  return !e.app || !!e.plano
+  return planoAtivo(plano, agoraMs)
 }
 
 /** Protocolos que contam no limite: os não encerrados (pausado conta; encerrado ou terminado não). */
@@ -37,24 +60,6 @@ export function ativos(protocolos: Protocolo[], hoje: string): number {
  * limite, de um backup antigo ou de quando a pessoa tinha o Pago) nunca são travados: ver, registrar,
  * editar, pausar e encerrar seguem livres, mesmo que sejam vários.
  */
-export function podeCriarProtocolo(e: EstadoPlano, protocolos: Protocolo[], hoje: string): boolean {
-  return temAcesso('protocolos-ilimitados', e) || ativos(protocolos, hoje) === 0
-}
-
-/** Marca da sessão do app Android: o TWA abre o site com document.referrer "android-app://<pacote>/". */
-export const MARCA_APP = 'pt-app'
-
-/**
- * Está dentro do app Android? O referrer só vem na primeira carga, por isso a marca fica na sessão
- * (sessionStorage: sobrevive a recarregar dentro do app, mas não vale para uma aba do navegador, que
- * divide o mesmo banco com o app e precisa continuar liberada).
- */
-export function ehApp(referrer: string, marca: string | null): boolean {
-  return marca === '1' || referrer.startsWith('android-app://')
-}
-
-/** Plano das compras da loja (o maior vence: vitalício > anual > mensal). */
-export function planoDasCompras(compras: { itemId: string }[]): TipoPlano | undefined {
-  const ids = new Set(compras.map((c) => c.itemId))
-  return (['vitalicio', 'anual', 'mensal'] as const).find((t) => ids.has(PRODUTOS[t]))
+export function podeCriarProtocolo(plano: Plano | undefined, protocolos: Protocolo[], hoje: string, agoraMs = Date.now()): boolean {
+  return temAcesso('protocolos-ilimitados', plano, agoraMs) || ativos(protocolos, hoje) === 0
 }

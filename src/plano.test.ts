@@ -1,6 +1,6 @@
-// Freemium: o site fica sempre liberado; no app Android o grátis tem 1 protocolo ativo (encerrados não
-// contam) e nada que já existe é travado, nem o que chega por backup antigo. O plano vem da loja,
-// nunca de um arquivo de backup.
+// Freemium na web: grátis tem 1 protocolo ativo (encerrados não contam) e nada que já existe é
+// travado, nem o que chega por backup antigo. O plano fica só no aparelho (não vai no backup), e
+// planos com validade têm 7 dias de carência offline antes de voltar ao grátis.
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { BancoLocal } from './dados/db.ts'
@@ -8,58 +8,75 @@ import { criarRepo } from './dados/repo.ts'
 import { aplicarBackup, lerBackup, montarBackup } from './dados/backup.ts'
 import type { Protocolo } from './dominio/tipos.ts'
 import { ultimos30, type Relatorio } from './dominio/relatorio.ts'
-import { ehApp, planoDasCompras, podeCriarProtocolo, temAcesso, type EstadoPlano, type Recurso } from './plano.ts'
+import {
+  CARENCIA_OFFLINE_DIAS,
+  codigoFormatoValido,
+  normalizarCodigo,
+  planoAtivo,
+  podeCriarProtocolo,
+  temAcesso,
+  type Plano,
+  type Recurso,
+} from './plano.ts'
 
-const HOJE = '2026-12-09'
+const HOJE = '2026-12-14'
+const AGORA = Date.parse('2026-12-14T12:00:00Z')
+const DIA = 86_400_000
 const prot = (id: string, p: Partial<Protocolo> = {}): Protocolo => ({ id, inicio: '2026-11-01', estado: 'ativo', lembretes: false, criadoEm: '2026-11-01T00:00:00', ...p })
 const RECURSOS: Recurso[] = ['protocolos-ilimitados', 'relatorio-completo', 'antes-depois']
-const SITE: EstadoPlano = { app: false }
-const GRATIS: EstadoPlano = { app: true }
-const PAGO: EstadoPlano = { app: true, plano: { tipo: 'anual', em: '2026-12-09T10:00:00Z' } }
+const GRATIS: Plano | undefined = undefined
+const PAGO: Plano = { tipo: 'anual', em: '2026-12-14T10:00:00Z', validoAte: '2027-12-14T10:00:00Z', codigo: 'MD-ABCD-1234' }
 
-describe('onde o limite vale', () => {
-  it('app Android: referrer android-app:// na 1ª carga ou a marca da sessão', () => {
-    expect(ehApp('android-app://io.github.leozinhotricolor10dot.peptracker/', null)).toBe(true)
-    expect(ehApp('', '1')).toBe(true) // recarregou dentro do app: o referrer some, a marca fica
-  })
-
-  it('site (navegador comum): sem referrer do app e sem marca', () => {
-    for (const r of ['', 'https://www.google.com/', 'https://leozinhotricolor10-dot.github.io/peptide-tracker/']) expect(ehApp(r, null)).toBe(false)
-  })
-
-  it('site: tudo liberado, mesmo sem plano e com vários protocolos ativos', () => {
-    for (const r of RECURSOS) expect(temAcesso(r, SITE)).toBe(true)
-    expect(podeCriarProtocolo(SITE, [prot('a'), prot('b'), prot('c')], HOJE)).toBe(true)
-  })
-})
-
-describe('limite de 1 protocolo ativo no grátis (app)', () => {
-  it('sem nenhum ativo, cria o primeiro', () => {
-    expect(podeCriarProtocolo(GRATIS, [], HOJE)).toBe(true)
+describe('limite de 1 protocolo ativo no grátis e acesso pago', () => {
+  it('sem nenhum ativo, cria o primeiro no grátis', () => {
+    expect(podeCriarProtocolo(GRATIS, [], HOJE, AGORA)).toBe(true)
   })
 
   it('com 1 ativo (ou pausado), criar outro pede o Pago', () => {
-    expect(podeCriarProtocolo(GRATIS, [prot('a')], HOJE)).toBe(false)
-    expect(podeCriarProtocolo(GRATIS, [prot('a', { estado: 'pausado' })], HOJE)).toBe(false)
+    expect(podeCriarProtocolo(GRATIS, [prot('a')], HOJE, AGORA)).toBe(false)
+    expect(podeCriarProtocolo(GRATIS, [prot('a', { estado: 'pausado' })], HOJE, AGORA)).toBe(false)
   })
 
   it('encerrados e terminados não contam', () => {
     const fora = [prot('a', { estado: 'encerrado', encerradoEm: '2026-11-30' }), prot('b', { fim: '2026-11-30' })]
-    expect(podeCriarProtocolo(GRATIS, fora, HOJE)).toBe(true)
+    expect(podeCriarProtocolo(GRATIS, fora, HOJE, AGORA)).toBe(true)
   })
 
-  it('com o Pago, cria quantos quiser e tem tudo', () => {
-    expect(podeCriarProtocolo(PAGO, [prot('a'), prot('b')], HOJE)).toBe(true)
-    for (const r of RECURSOS) expect(temAcesso(r, PAGO)).toBe(true)
-    for (const r of RECURSOS) expect(temAcesso(r, GRATIS)).toBe(false)
+  it('com o Pago ativo, cria quantos quiser e libera todos os recursos', () => {
+    expect(podeCriarProtocolo(PAGO, [prot('a'), prot('b')], HOJE, AGORA)).toBe(true)
+    for (const r of RECURSOS) expect(temAcesso(r, PAGO, AGORA)).toBe(true)
+    for (const r of RECURSOS) expect(temAcesso(r, GRATIS, AGORA)).toBe(false)
+  })
+})
+
+describe('validade e carência offline de 7 dias', () => {
+  it('vitalício sempre está ativo', () => {
+    expect(planoAtivo({ tipo: 'vitalicio', em: '2026-01-01T00:00:00Z' }, AGORA)).toBe(true)
+  })
+
+  it('mantém acesso por 7 dias após validoAte e bloqueia depois disso', () => {
+    const vence = new Date(AGORA - 3 * DIA).toISOString()
+    expect(planoAtivo({ tipo: 'mensal', em: '2026-11-11T12:00:00Z', validoAte: vence }, AGORA)).toBe(true)
+
+    const venceuMuito = new Date(AGORA - (CARENCIA_OFFLINE_DIAS + 1) * DIA).toISOString()
+    expect(planoAtivo({ tipo: 'mensal', em: '2026-11-01T12:00:00Z', validoAte: venceuMuito }, AGORA)).toBe(false)
+    expect(temAcesso('relatorio-completo', { tipo: 'mensal', em: '2026-11-01T12:00:00Z', validoAte: venceuMuito }, AGORA)).toBe(false)
+  })
+})
+
+describe('código de ativação', () => {
+  it('padroniza maiúsculas e confere tamanho mínimo de 6 alfanuméricos', () => {
+    expect(normalizarCodigo(' md-ab12-cd34 ')).toBe('MD-AB12-CD34')
+    expect(codigoFormatoValido('md-ab12-cd34')).toBe(true)
+    expect(codigoFormatoValido('12345')).toBe(false)
+    expect(codigoFormatoValido('---123---')).toBe(false)
   })
 })
 
 describe('quem já usa não perde nada', () => {
   it('protocolos antigos (vários ativos) ficam como estão: só criar um novo pede o Pago', () => {
     const antigos = [prot('a'), prot('b'), prot('c')]
-    expect(podeCriarProtocolo(GRATIS, antigos, HOJE)).toBe(false)
-    // nenhuma regra recebe um protocolo existente: ver, registrar, editar, pausar e encerrar não passam pelo plano
+    expect(podeCriarProtocolo(GRATIS, antigos, HOJE, AGORA)).toBe(false)
   })
 
   it('backup feito antes da mudança: os protocolos voltam todos; o plano e a data do limite do aparelho ficam; plano do arquivo é ignorado', async () => {
@@ -93,15 +110,6 @@ describe('quem já usa não perde nada', () => {
   })
 })
 
-describe('loja', () => {
-  it('plano das compras: o maior vence; sem compra, grátis', () => {
-    expect(planoDasCompras([{ itemId: 'pep_mensal' }, { itemId: 'pep_vitalicio' }])).toBe('vitalicio')
-    expect(planoDasCompras([{ itemId: 'pep_anual' }])).toBe('anual')
-    expect(planoDasCompras([{ itemId: 'outro' }])).toBeUndefined()
-    expect(planoDasCompras([])).toBeUndefined()
-  })
-})
-
 describe('resumo grátis do relatório', () => {
   it('aderência só dos últimos 30 dias', () => {
     const casas = [
@@ -110,7 +118,7 @@ describe('resumo grátis do relatório', () => {
       { dia: '2026-11-10', status: 'feita' as const },
       { dia: '2026-12-09', status: 'pulada' as const },
     ]
-    const r = { ate: HOJE, casas } as unknown as Relatorio
+    const r = { ate: '2026-12-09', casas } as unknown as Relatorio
     expect(ultimos30(r)).toEqual({ casas: casas.slice(2), feitas: 1, previstas: 2, percentual: 50 })
   })
 })

@@ -1,12 +1,15 @@
 // Painel da tela Hoje: semana, próximas doses, avisos, peso e estoque.
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Aplicacao, Frasco, ItemProtocolo, Medicao, Protocolo } from './tipos.ts'
+import type { Aplicacao, Frasco, ItemProtocolo, Medicao, NotaEscala, Protocolo } from './tipos.ts'
 import {
   alertasPainel,
+  contagemProximaDose,
   diasDaSemana,
   dosesDoDia,
+  escalasParaCheckin,
   indexarPorDia,
   inicioDaSemana,
+  protocoloParaRelatorio,
   proximasDoses,
   resumoEstoquePainel,
   resumoPeso,
@@ -250,5 +253,98 @@ describe('fuso e horário de verão', () => {
     const r = resumoSemana([prot({ inicio: '2026-03-01' })], [item({ horarios: ['02:30'] })], [], new Date(2026, 2, 8, 12))
     expect(r.dias.map((d) => d.dia)).toEqual(['2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05', '2026-03-06', '2026-03-07', '2026-03-08'])
     expect(r.previstas).toBe(7)
+  })
+})
+
+describe('contagem regressiva até a próxima dose', () => {
+  const slot = (dia: string, horario = '08:00') => ({
+    protocoloId: 'p1', itemId: 'i1', substanciaId: 's1', dia, horario, chave: `${dia} ${horario}`,
+  })
+
+  it('usa a última aplicação feita da mesma linha e calcula dias e porcentagem', () => {
+    const p = prot({ inicio: '2026-11-01' })
+    const feita = ap('2026-11-02 08:00', { dataHora: new Date(2026, 10, 2, 8, 0).toISOString() })
+    const pulada = ap('2026-11-05 08:00', { status: 'pulada', dataHora: new Date(2026, 10, 5, 8, 0).toISOString() })
+    // 3,5 dias depois de 02/11 08:00, faltando 3,5 dias para 09/11 08:00 -> 50%
+    const meio = contagemProximaDose(slot('2026-11-09'), [p], [feita, pulada], new Date(2026, 10, 5, 20, 0))
+    expect(meio.dias).toBe(4)
+    expect(meio.progresso).toBeCloseTo(0.5, 5)
+    expect(meio.porcentagem).toBe(50)
+
+    // amanhã (dias = 1)
+    const amanha = contagemProximaDose(slot('2026-11-09'), [p], [feita], new Date(2026, 10, 8, 8, 0))
+    expect(amanha.dias).toBe(1)
+    expect(amanha.porcentagem).toBe(86)
+  })
+
+  it('sem registro feito, usa o início do protocolo; antes do início fica em 0%', () => {
+    const p = prot({ inicio: '2026-11-08' })
+    const r = contagemProximaDose(slot('2026-11-11', '12:00'), [p], [], new Date(2026, 10, 9, 18, 0))
+    // 08/11 00:00 -> 11/11 12:00 = 84h; agora 09/11 18:00 = 42h -> 50%
+    expect(r.dias).toBe(2)
+    expect(r.porcentagem).toBe(50)
+
+    const futuro = contagemProximaDose(slot('2026-11-12'), [prot({ inicio: '2026-11-12' })], [], new Date(2026, 10, 9, 10, 0))
+    expect(futuro.dias).toBe(3)
+    expect(futuro.progresso).toBe(0)
+    expect(futuro.porcentagem).toBe(0)
+  })
+
+  it('recai na substância do mesmo protocolo se o itemId mudou, e ignora registros futuros', () => {
+    const p = prot({ inicio: '2026-11-01' })
+    const antigo = ap('2026-11-02 08:00', { itemId: 'outro-item', dataHora: new Date(2026, 10, 2, 8, 0).toISOString() })
+    const futuro = ap('2026-11-08 08:00', { dataHora: new Date(2026, 10, 8, 8, 0).toISOString() })
+    const r = contagemProximaDose(slot('2026-11-09'), [p], [antigo, futuro], new Date(2026, 10, 5, 20, 0))
+    expect(r.porcentagem).toBe(50)
+  })
+})
+
+describe('check-in de escalas e atalho do relatório na Hoje', () => {
+  it('escalasParaCheckin inclui só protocolos ativos com escalas e associa a nota de hoje', () => {
+    const ativo = prot({
+      id: 'p1',
+      escalas: [
+        { id: 'e1', nome: 'Energia', dezMelhor: true },
+        { id: 'e2', nome: 'Náusea', dezMelhor: false },
+      ],
+    })
+    const pausado = prot({
+      id: 'p2',
+      estado: 'pausado',
+      pausadoDesde: '2026-11-08',
+      escalas: [{ id: 'e3', nome: 'Sono', dezMelhor: true }],
+    })
+    const encerrado = prot({
+      id: 'p3',
+      fim: '2026-11-05',
+      escalas: [{ id: 'e4', nome: 'Foco', dezMelhor: true }],
+    })
+    const semEscalas = prot({ id: 'p4' })
+    const notas: NotaEscala[] = [
+      { id: 'n1', protocoloId: 'p1', escalaId: 'e1', data: '2026-11-08', valor: 4 },
+      { id: 'n2', protocoloId: 'p1', escalaId: 'e1', data: '2026-11-09', valor: 8 },
+    ]
+    const res = escalasParaCheckin([ativo, pausado, encerrado, semEscalas], notas, '2026-11-09')
+    expect(res.map((x) => ({ prot: x.protocolo.id, esc: x.escala.id, nota: x.notaHoje }))).toEqual([
+      { prot: 'p1', esc: 'e1', nota: 8 },
+      { prot: 'p1', esc: 'e2', nota: undefined },
+    ])
+  })
+
+  it('protocoloParaRelatorio exige >= 4 feitas e protocolo ativo; escolhe o com mais feitas', () => {
+    const p1 = prot({ id: 'p1' })
+    const p2 = prot({ id: 'p2' })
+    const pausado = prot({ id: 'p3', estado: 'pausado', pausadoDesde: '2026-11-01' })
+    const tresFeitas = [1, 2, 3].map((k) => ap(`2026-11-0${k} 08:00`, { protocoloId: 'p1' }))
+    const umaPulada = ap('2026-11-04 08:00', { protocoloId: 'p1', status: 'pulada' })
+    expect(protocoloParaRelatorio([p1], [...tresFeitas, umaPulada], '2026-11-09')).toBeNull()
+
+    const cincoPausado = [1, 2, 3, 4, 5].map((k) => ap(`2026-11-0${k} 08:00`, { protocoloId: 'p3' }))
+    expect(protocoloParaRelatorio([p1, pausado], [...tresFeitas, ...cincoPausado], '2026-11-09')).toBeNull()
+
+    const quatroP1 = [...tresFeitas, ap('2026-11-05 08:00', { protocoloId: 'p1' })]
+    const cincoP2 = [1, 2, 3, 4, 5].map((k) => ap(`2026-11-0${k} 08:00`, { protocoloId: 'p2' }))
+    const escolhido = protocoloParaRelatorio([p1, p2, pausado], [...quatroP1, ...cincoP2, ...cincoPausado], '2026-11-09')
+    expect(escolhido).toEqual({ protocolo: p2, feitas: 5 })
   })
 })
